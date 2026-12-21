@@ -263,7 +263,7 @@ interface ScalarSpec {
 
 const customScalar = (typeName: string): ScalarSpec => ({
   config: [`type: ${typeName}`, 'coerce: true', 'afterChecks: unwrapPrismaScalar'],
-  modelcoreImports: [],
+  modelcoreImports: [], // empty; exists so a future custom scalar can pull anything, e.g. `Union`, from modelcore
   scalarImports: [typeName, 'unwrapPrismaScalar'],
 });
 
@@ -353,6 +353,7 @@ function generateFieldEntry(field: PrismaField, enumNames: Set<string>): FieldEn
   const usedTypes: string[] = [];
   const isEnumType = enumNames.has(field.type);
   const isModelType = !isEnumType && field.isRelation && /^[A-Z]/.test(field.type);
+  // An enum/relation model named 'Json' or 'BigInt' is not treated as a scalar
   const scalar = isEnumType || isModelType ? undefined : scalarSpecs[field.type];
 
   // Type
@@ -463,6 +464,7 @@ function getModelCoreType(field: PrismaField, enumNames: Set<string>): string {
   return typeMap[field.type] || 'String';
 }
 
+// Matches: optional "-", digits, optional ".digits" fraction, optional e/E exponent
 const NUMERIC_LITERAL = /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/;
 
 /** Decode a quoted Prisma string literal (`"..."`), or return the input unchanged. */
