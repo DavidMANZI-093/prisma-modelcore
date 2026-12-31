@@ -2,9 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
 import { pathToFileURL } from "node:url";
-import { generateModel, generateScalarsModule, type PrismaField } from "../src/parser";
+import { generateModel, type PrismaField } from "../src/parser";
+import { SCALAR_SPECS, generateScalarsModule } from "../src/scalars";
+import * as scalarRuntime from "../src/scalars";
 
 /* Prisma scalars with no built-in ModelCore type: BigInt, Decimal, Bytes. */
 
@@ -33,6 +34,7 @@ test("Decimal and Bytes map to generated custom types", () => {
   assert.equal(schemaLine(code, "blob"), "blob: { type: PrismaBytes, coerce: true, afterChecks: unwrapPrismaScalar },");
   assert.match(code, /import \{ PrismaBytes, PrismaDecimal, unwrapPrismaScalar \} from '\.\/PrismaScalars';/);
   assert.doesNotMatch(generateScalarsModule(), /PrismaJson/);
+  assert.deepEqual(Object.keys(SCALAR_SPECS).sort(), ["BigInt", "Bytes", "Decimal"]);
 });
 
 test("scalar lists validate each element with the scalar's config", () => {
@@ -89,16 +91,8 @@ test("defaults are typed to the field (Prisma's DMMF passes BigInt/Decimal/Json 
 const INVALID_TYPE = { name: "TypeValidationError", code: "INVALID_TYPE" };
 const MODELCORE_URL = pathToFileURL(require.resolve("@bufferpunk/modelcore")).href;
 
-async function loadScalars() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pmc-scalars-"));
-  const file = path.join(dir, "PrismaScalars.ts");
-  const modelcore = MODELCORE_URL;
-  fs.writeFileSync(file, generateScalarsModule().replace("'@bufferpunk/modelcore'", `'${modelcore}'`));
-  return import(pathToFileURL(file).href);
-}
-
 async function modelWith(conf: (s: any, mc: any) => Record<string, unknown>) {
-  const s = await loadScalars();
+  const s = scalarRuntime;
   const mc = await import(MODELCORE_URL);
   class Row extends mc.Base {
     static override schema = conf(s, mc);
@@ -167,7 +161,11 @@ test("generated models using every scalar type-check under strict TypeScript", a
       },
     );
     fs.writeFileSync(path.join(dir, "Ledger.ts"), model);
-    fs.writeFileSync(path.join(dir, "PrismaScalars.ts"), generateScalarsModule());
+    // Point the shim at the source module; consumers resolve 'prisma-modelcore/scalars' via package exports.
+    fs.writeFileSync(
+      path.join(dir, "PrismaScalars.ts"),
+      generateScalarsModule().replace("'prisma-modelcore/scalars'", "'../../src/scalars'"),
+    );
     const program = ts.createProgram([path.join(dir, "Ledger.ts")], {
       strict: true,
       noImplicitOverride: true,

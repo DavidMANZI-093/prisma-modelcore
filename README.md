@@ -227,7 +227,7 @@ Key details:
 | `Json` | generated from `prisma/field-schemas/Model.field.json` |
 | `Bytes` | `PrismaBytes` (`Uint8Array`, including `Buffer`) |
 
-Prisma returns `bigint`, `Decimal` objects and `Uint8Array` for these columns, which no built-in ModelCore type describes. `PrismaBigInt`, `PrismaDecimal` and `PrismaBytes` are small custom types in a generated `PrismaScalars.ts` module, used as `{ type: PrismaBigInt, coerce: true, afterChecks: unwrapPrismaScalar }`. Each checks one value in constant time and stores the original value, not a wrapper.
+Prisma returns `bigint`, `Decimal` objects and `Uint8Array` for these columns, which no built-in ModelCore type describes. `PrismaBigInt`, `PrismaDecimal` and `PrismaBytes` are small custom types shipped with this package (`prisma-modelcore/scalars`) and re-exported through the generated `PrismaScalars.ts` module, used as `{ type: PrismaBigInt, coerce: true, afterChecks: unwrapPrismaScalar }`. Each checks one value in constant time and stores the original value, not a wrapper.
 
 `Json` has no fixed runtime type, so it is not described by a wrapper scalar. Each `Json` field requires an explicit JSON Schema file under `fieldSchemas`; the generator validates every file and translates it to ModelCore `FieldConfig` during `prisma generate`.
 

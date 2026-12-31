@@ -1,8 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
-import { generateModel, generateEnum, generateRegistry, generateScalarsModule, type PrismaModel, type PrismaEnum } from './parser'
+import { generateModel, generateEnum, generateRegistry, type PrismaModel, type PrismaEnum } from './parser'
 import { loadFieldSchemas, type JsonFieldLocation } from './field-schemas'
+import { generateScalarsModule } from './scalars'
 
 // ---------------------------------------------------------------------------
 // DMMF types (subset of the full Prisma DMMF)
