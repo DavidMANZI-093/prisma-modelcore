@@ -41,13 +41,18 @@ Creates:
 
 ```prisma
 generator modelcore {
-  provider = "prisma-modelcore"
+  provider     = "prisma-modelcore"
+  fieldSchemas = "./field-schemas"
 }
 ```
 
 Then run `prisma generate`. The generator reads the DMMF directly and writes ModelCore classes alongside your Prisma client:
 
 ```
+prisma/
+└── field-schemas/    # one schema per Json field (see below)
+    └── User.meta.json
+
 src/models/generated/
 ├── index.ts          # exports all models + `registry` object
 ├── User.ts
@@ -55,6 +60,8 @@ src/models/generated/
 ├── Role.ts           # Prisma enums become TS enums
 └── etc...
 ```
+
+`fieldSchemas` is resolved relative to the `schema.prisma` directory. It is only required when the Prisma schema has a `Json` field.
 
 ### 2. Wire up
 
@@ -217,10 +224,80 @@ Key details:
 | `DateTime` | `Date` |
 | `BigInt` | `PrismaBigInt` (`bigint`, or a safe-integer number) |
 | `Decimal` | `PrismaDecimal` (finite number, numeric string or `Prisma.Decimal`) |
-| `Json` | `PrismaJson` (any JSON value: object, array, string, number, boolean) |
+| `Json` | generated from `prisma/field-schemas/Model.field.json` |
 | `Bytes` | `PrismaBytes` (`Uint8Array`, including `Buffer`) |
 
-Prisma returns `bigint`, `Decimal` objects, `Uint8Array` and arbitrary JSON values for these columns, which no built-in ModelCore type describes. `PrismaBigInt`, `PrismaDecimal`, `PrismaJson` and `PrismaBytes` are small custom types in a generated `PrismaScalars.ts` module, used as `{ type: PrismaJson, coerce: true, afterChecks: unwrapPrismaScalar }`. Each checks one value in constant time and stores the original value, not a wrapper. A `Json` column's content and shape is application policy: validate it in your own code, or replace the field's config with a precise one.
+Prisma returns `bigint`, `Decimal` objects and `Uint8Array` for these columns, which no built-in ModelCore type describes. `PrismaBigInt`, `PrismaDecimal` and `PrismaBytes` are small custom types in a generated `PrismaScalars.ts` module, used as `{ type: PrismaBigInt, coerce: true, afterChecks: unwrapPrismaScalar }`. Each checks one value in constant time and stores the original value, not a wrapper.
+
+`Json` has no fixed runtime type, so it is not described by a wrapper scalar. Each `Json` field requires an explicit JSON Schema file under `fieldSchemas`; the generator validates every file and translates it to ModelCore `FieldConfig` during `prisma generate`.
+
+### Json field schemas (`prisma/field-schemas/Model.field.json`)
+
+One file per `Json` (or `Json[]`) field, named `Model.field.json`. For `Json[]`, the file describes each array item.
+
+```json
+{
+  "$schema": "../../node_modules/prisma-modelcore/schema/field-schemas.schema.json",
+  "type": "object",
+  "required": ["preferences"],
+  "properties": {
+    "preferences": {
+      "type": "object",
+      "required": ["theme", "maxRetries"],
+      "properties": {
+        "theme": { "type": "string", "enum": ["light", "dark"] },
+        "maxRetries": { "type": "number", "minimum": 0, "maximum": 10 }
+      }
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 2 }
+    }
+  }
+}
+```
+
+The generator turns that into ModelCore configuration on the generated model:
+
+```ts
+meta: {
+  type: Object,
+  keys: {
+    "preferences": {
+      type: Object,
+      keys: {
+        "theme": { type: String, enum: ["light", "dark"] },
+        "maxRetries": { type: Number, min: 0, max: 10 },
+      },
+    },
+    "tags": { type: Array, values: { type: String, min: 2 }, optional: true },
+  },
+  optional: true,
+},
+```
+
+Supported JSON Schema subset:
+
+| Keyword | ModelCore config | Notes |
+|---|---|---|
+| `type` | `String` / `Number` / `Boolean` / `Array` / `Object` | Required at every schema node; single type only |
+| `properties` + `required` | `type: Object, keys: {...}` | `properties` is required for objects; keys not in `required` become `optional: true` |
+| `items` | `type: Array, values: {...}` | `items` is required for arrays; tuple arrays are not supported |
+| `enum` | `enum: [...]` | `string`, `number` and `boolean` only |
+| `minimum` / `maximum` | `min` / `max` | Numbers only |
+| `minLength` / `maxLength` | `min` / `max` | Strings only |
+| `minItems` / `maxItems` | `min` / `max` | Arrays only |
+| `$schema`, `title`, `description` | ignored metadata | `$schema` enables editor completion via the shipped meta-schema |
+
+Unsupported keywords (`oneOf`, `anyOf`, `$ref`, `additionalProperties`, `pattern`, `integer`) and JSON `null` fail generation with a field-and-path error. ModelCore treats `null` and `undefined` as missing/none rather than as JSON values; JSON `null` support therefore follows ModelCore's future nullable semantics rather than inventing a wrapper here.
+
+ModelCore object configs are closed shapes: only declared `properties` are constructed, so undeclared keys are dropped during validation/hydration. Missing, stale or invalid schema files fail `prisma generate` before generated files are cleaned or overwritten, for example:
+
+```text
+Json field "User.meta": no schema configured (expected User.meta.json in ...)
+Json field "User.meta": unknown keyword "oneOf" at preferences
+Field schema "Old.value.json" does not match a Json field in the Prisma schema
+```
 
 **Schema rules:**
 

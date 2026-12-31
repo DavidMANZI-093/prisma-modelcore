@@ -245,10 +245,10 @@ const typeMap: Record<string, string> = {
 
 /**
  * Prisma scalars whose runtime values no built-in ModelCore type describes.
- * Prisma returns bigint for BigInt, Decimal objects for Decimal, Uint8Array for
- * Bytes and any JSON value (not only objects) for Json, so each maps to a
- * custom type from the generated PrismaScalars module. (BigInt cannot use
- * Union(Number, BigInt): Union's signature needs constructors, and BigInt is not one.)
+ * Prisma returns bigint for BigInt, Decimal objects for Decimal and Uint8Array
+ * for Bytes, so each maps to a custom type from the generated PrismaScalars
+ * module. (BigInt cannot use Union(Number, BigInt): Union's signature needs
+ * constructors, and BigInt is not one.) Json is described by field schemas.
  */
 const SCALARS_MODULE = 'PrismaScalars';
 
@@ -270,7 +270,6 @@ const customScalar = (typeName: string): ScalarSpec => ({
 const scalarSpecs: Record<string, ScalarSpec> = {
   BigInt: customScalar('PrismaBigInt'),
   Decimal: customScalar('PrismaDecimal'),
-  Json: customScalar('PrismaJson'),
   Bytes: customScalar('PrismaBytes'),
 };
 
@@ -278,12 +277,12 @@ const scalarSpecs: Record<string, ScalarSpec> = {
 // Code Generation
 // ---------------------------------------------------------------------------
 
-export function generateModel(model: PrismaModel, enums: PrismaEnum[]): string {
+export function generateModel(model: PrismaModel, enums: PrismaEnum[], jsonSchemas: Record<string, string> = {}): string {
   const enumNames = new Set(enums.map((e) => e.name));
 
   const fieldEntries: FieldEntry[] = [];
   for (const field of model.fields) {
-    const result = generateFieldEntry(field, enumNames);
+    const result = generateFieldEntry(field, enumNames, model.name, jsonSchemas);
     if (result) fieldEntries.push(result);
   }
   const modelcoreExtras = new Set(fieldEntries.flatMap((fe) => fe.modelcoreImports));
@@ -348,13 +347,20 @@ interface FieldEntry {
   scalarImports: string[];
 }
 
-function generateFieldEntry(field: PrismaField, enumNames: Set<string>): FieldEntry | null {
+function generateFieldEntry(field: PrismaField, enumNames: Set<string>, modelName: string, jsonSchemas: Record<string, string>): FieldEntry | null {
   const config: string[] = [];
   const usedTypes: string[] = [];
   const isEnumType = enumNames.has(field.type);
   const isModelType = !isEnumType && field.isRelation && /^[A-Z]/.test(field.type);
   // An enum/relation model named 'Json' or 'BigInt' is not treated as a scalar
   const scalar = isEnumType || isModelType ? undefined : scalarSpecs[field.type];
+  const isJsonScalar = !isEnumType && !isModelType && field.type === 'Json';
+
+  let jsonSchema: string | undefined;
+  if (isJsonScalar) {
+    jsonSchema = jsonSchemas[field.name];
+    if (jsonSchema === undefined) throw new Error(`Json field "${modelName}.${field.name}" requires a field schema`);
+  }
 
   // Type
   const mcType = getModelCoreType(field, enumNames);
@@ -362,6 +368,8 @@ function generateFieldEntry(field: PrismaField, enumNames: Set<string>): FieldEn
     config.push('type: Array');
   } else if (scalar) {
     config.push(...scalar.config);
+  } else if (isJsonScalar) {
+    config.push(jsonSchema!);
   } else {
     config.push(`type: ${mcType}`);
   }
@@ -427,6 +435,8 @@ function generateFieldEntry(field: PrismaField, enumNames: Set<string>): FieldEn
   // Array values type
   if (field.isArray && scalar) {
     config.push(`values: { ${scalar.config.join(', ')} }`);
+  } else if (field.isArray && isJsonScalar) {
+    config.push(`values: { ${jsonSchema} }`);
   } else if (field.isArray) {
     const valType = isEnumType ? 'String' : mcType;
     const valParts: string[] = [`type: ${valType}`];
@@ -539,9 +549,6 @@ export function generateScalarsModule(): string {
 // Each checks one value in constant time; content and shape rules for a
 // column belong in the application, not in the generated schema.
 
-/** Any value a Prisma Json column can hold. */
-export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
-
 /** Structural match for Prisma.Decimal / decimal.js, without importing the client runtime. */
 export interface DecimalLike {
   toFixed(decimalPlaces?: number): string;
@@ -563,15 +570,6 @@ function isDecimalLike(value: unknown): value is DecimalLike {
   return typeof value === 'object' && value !== null
     && typeof (value as DecimalLike).toFixed === 'function'
     && typeof (value as DecimalLike).isFinite === 'function';
-}
-
-/** Prisma Json: objects, arrays, strings, finite numbers, booleans and Prisma's null sentinels. */
-export class PrismaJson {
-  constructor(readonly value: unknown) {
-    const kind = typeof value;
-    if (kind === 'function' || kind === 'symbol' || kind === 'bigint' || kind === 'undefined') reject('Json', value);
-    if (kind === 'number' && !Number.isFinite(value)) reject('Json', value);
-  }
 }
 
 /** Prisma BigInt: a bigint, or a number that is a safe integer (Prisma accepts both on writes). */
@@ -601,7 +599,7 @@ export class PrismaBytes {
 }
 
 /** afterChecks hook: store the original value, not the wrapper. */
-export function unwrapPrismaScalar(checked: PrismaJson | PrismaDecimal | PrismaBigInt | PrismaBytes): unknown {
+export function unwrapPrismaScalar(checked: PrismaDecimal | PrismaBigInt | PrismaBytes): unknown {
   return checked.value;
 }
 `;

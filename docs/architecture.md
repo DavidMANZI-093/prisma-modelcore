@@ -19,6 +19,8 @@ To conform to this design:
 - All RPC responses (`getManifest` and `generate`) are written directly to **`process.stderr`** rather than `process.stdout`.
 - The `readline` engine reading inputs from `process.stdin` omits the `output` stream property (setting it to `undefined`) to prevent any echo-backs or carriage returns from leaking into `process.stdout`.
 - Once the `generate` phase completes, the generator notifies the CLI on `process.stderr` and terminates cleanly utilizing `process.exit(0)`.
+- Generation errors (including invalid or missing `fieldSchemas` files) are returned as a JSON-RPC error response on `stderr` and exit non-zero. The legacy `--generator-json` path writes the error to `stderr` and exits non-zero.
+- `fieldSchemas` is resolved relative to the schema file directory and validated before generated files are cleaned or written, so a failed generation leaves previous output untouched.
 
 ```
                   ┌──────────────────────┐

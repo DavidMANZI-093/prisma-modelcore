@@ -6,7 +6,7 @@ import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { generateModel, generateScalarsModule, type PrismaField } from "../src/parser";
 
-/* Prisma scalars with no built-in ModelCore type: BigInt, Decimal, Json, Bytes. */
+/* Prisma scalars with no built-in ModelCore type: BigInt, Decimal, Bytes. */
 
 function field(name: string, type: string, extra: Partial<PrismaField> = {}): PrismaField {
   return { name, type, isArray: false, required: true, isRelation: false, relationField: null, attributes: {}, ...extra };
@@ -27,18 +27,27 @@ test("BigInt maps to the generated PrismaBigInt type", () => {
   assert.match(code, /import \{ PrismaBigInt, unwrapPrismaScalar \} from '\.\/PrismaScalars';/);
 });
 
-test("Decimal, Json and Bytes map to generated custom types", () => {
-  const code = modelOf(field("price", "Decimal"), field("meta", "Json", { required: false }), field("blob", "Bytes"));
+test("Decimal and Bytes map to generated custom types", () => {
+  const code = modelOf(field("price", "Decimal"), field("blob", "Bytes"));
   assert.equal(schemaLine(code, "price"), "price: { type: PrismaDecimal, coerce: true, afterChecks: unwrapPrismaScalar },");
-  assert.equal(schemaLine(code, "meta"), "meta: { type: PrismaJson, coerce: true, afterChecks: unwrapPrismaScalar, optional: true },");
   assert.equal(schemaLine(code, "blob"), "blob: { type: PrismaBytes, coerce: true, afterChecks: unwrapPrismaScalar },");
-  assert.match(code, /import \{ PrismaBytes, PrismaDecimal, PrismaJson, unwrapPrismaScalar \} from '\.\/PrismaScalars';/);
+  assert.match(code, /import \{ PrismaBytes, PrismaDecimal, unwrapPrismaScalar \} from '\.\/PrismaScalars';/);
+  assert.doesNotMatch(generateScalarsModule(), /PrismaJson/);
 });
 
 test("scalar lists validate each element with the scalar's config", () => {
-  const code = modelOf(field("ids", "BigInt", { isArray: true }), field("docs", "Json", { isArray: true }));
+  const code = modelOf(field("ids", "BigInt", { isArray: true }));
   assert.equal(schemaLine(code, "ids"), "ids: { type: Array, values: { type: PrismaBigInt, coerce: true, afterChecks: unwrapPrismaScalar } },");
-  assert.equal(schemaLine(code, "docs"), "docs: { type: Array, values: { type: PrismaJson, coerce: true, afterChecks: unwrapPrismaScalar } },");
+});
+
+test("Json lists use the configured item schema", () => {
+  const code = generateModel(
+    { name: "M", fields: [field("docs", "Json", { isArray: true })] },
+    [],
+    { docs: "type: String" },
+  );
+  assert.equal(schemaLine(code, "docs"), "docs: { type: Array, values: { type: String } },");
+  assert.doesNotMatch(code, /PrismaJson/);
 });
 
 test("Int, Float, String and DateTime mappings are unchanged", () => {
@@ -51,7 +60,14 @@ test("Int, Float, String and DateTime mappings are unchanged", () => {
 
 test("defaults are typed to the field (Prisma's DMMF passes BigInt/Decimal/Json defaults as strings)", () => {
   const withDefault = (type: string, def: string) =>
-    schemaLine(modelOf(field("x", type, { attributes: { default: def } })), "x");
+    schemaLine(
+      generateModel(
+        { name: "M", fields: [field("x", type, { attributes: { default: def } })] },
+        [],
+        type === "Json" ? { x: "type: Object, keys: {}" } : {},
+      ),
+      "x",
+    );
 
   assert.match(withDefault("BigInt", '"1"'), /default: BigInt\("1"\)/);
   assert.match(withDefault("BigInt", "0"), /default: BigInt\("0"\)/);
@@ -91,20 +107,6 @@ async function modelWith(conf: (s: any, mc: any) => Record<string, unknown>) {
   return { Row, check, mc };
 }
 
-test("PrismaJson accepts every JSON value and stores it unwrapped", async () => {
-  const { check } = await modelWith((s) => ({ v: { type: s.PrismaJson, coerce: true, afterChecks: s.unwrapPrismaScalar } }));
-  for (const value of ["pilot-2026", 3, false, ["a"], { a: { b: 1 } }]) {
-    assert.deepEqual(check("v", value), value);
-  }
-});
-
-test("PrismaJson rejects values that can never be JSON with a ModelCore error", async () => {
-  const { check, mc } = await modelWith((s) => ({ v: { type: s.PrismaJson, coerce: true, afterChecks: s.unwrapPrismaScalar } }));
-  for (const value of [() => 1, Symbol("x"), 1n, NaN, Infinity]) {
-    assert.throws(() => check("v", value), INVALID_TYPE);
-  }
-});
-
 test("PrismaDecimal accepts numbers, numeric strings and Decimal objects; rejects the rest", async () => {
   const { check, mc } = await modelWith((s) => ({ d: { type: s.PrismaDecimal, coerce: true, afterChecks: s.unwrapPrismaScalar } }));
   const decimalLike = { toFixed: () => "1000.10", isFinite: () => true };
@@ -134,7 +136,7 @@ test("PrismaBytes accepts Uint8Array and Buffer, rejects strings", async () => {
 });
 
 test("a typed Json default gives each instance its own object", async () => {
-  const { Row } = await modelWith((s) => ({ limits: { type: s.PrismaJson, coerce: true, afterChecks: s.unwrapPrismaScalar, default: () => ({}) } }));
+  const { Row } = await modelWith(() => ({ limits: { type: Object, keys: {}, default: () => ({}) } }));
   const a: any = new Row({});
   const b: any = new Row({});
   assert.deepEqual(a.limits, {});
@@ -159,6 +161,10 @@ test("generated models using every scalar type-check under strict TypeScript", a
         ],
       },
       [],
+      {
+        meta: 'type: Object, keys: { "theme": { type: String, enum: ["light", "dark"], optional: true } }',
+        docs: "type: String",
+      },
     );
     fs.writeFileSync(path.join(dir, "Ledger.ts"), model);
     fs.writeFileSync(path.join(dir, "PrismaScalars.ts"), generateScalarsModule());

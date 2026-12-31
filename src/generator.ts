@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
 import { generateModel, generateEnum, generateRegistry, generateScalarsModule, type PrismaModel, type PrismaEnum } from './parser'
+import { loadFieldSchemas, type JsonFieldLocation } from './field-schemas'
 
 // ---------------------------------------------------------------------------
 // DMMF types (subset of the full Prisma DMMF)
@@ -33,6 +34,7 @@ interface DMMFEnum {
 }
 
 interface GeneratorManifest {
+  schemaPath?: string
   generator: {
     name: string
     output: { value: string; fromEnvVar: string | null }
@@ -68,7 +70,12 @@ function main(): void {
   }
 
   const outputDir = manifest.generator.output.value
-  generateFiles(manifest, outputDir)
+  try {
+    generateFiles(manifest, outputDir)
+  } catch (e) {
+    process.stderr.write(`${errorMessage(e)}\n`)
+    process.exit(1)
+  }
 
   // Signal success to Prisma
   process.stdout.write(JSON.stringify({ version: '1.0.0', generator: { output: { value: outputDir } } }) + '\n')
@@ -82,8 +89,9 @@ function runRpc(): void {
 
   rl.on('line', (line) => {
     if (!line.trim()) return
+    let request: any
     try {
-      const request = JSON.parse(line)
+      request = JSON.parse(line)
       if (request.method === 'getManifest') {
         const response = {
           jsonrpc: '2.0',
@@ -111,9 +119,22 @@ function runRpc(): void {
         process.exit(0)
       }
     } catch (e) {
-      process.stderr.write(`Failed to parse/process JSON-RPC: ${e}\n`)
+      const response = {
+        jsonrpc: '2.0',
+        id: request?.id ?? null,
+        error: {
+          code: -32000,
+          message: errorMessage(e),
+        },
+      }
+      process.stderr.write(JSON.stringify(response) + '\n')
+      process.exit(1)
     }
   })
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
 }
 
 function cleanOldGeneratedFiles(outputDir: string): void {
@@ -150,11 +171,49 @@ function generateFiles(manifest: GeneratorManifest, outputDir: string): void {
     fields: m.fields.map(f => dmmfFieldToPrismaField(f, enumNames)),
   }))
 
+  const jsonFields: JsonFieldLocation[] = []
+  for (const model of dmmfModels) {
+    for (const field of model.fields) {
+      if (field.kind === 'scalar' && field.type === 'Json') {
+        jsonFields.push({ model: model.name, field: field.name })
+      }
+    }
+  }
+
+  const fieldSchemasConfig = manifest.generator.config?.fieldSchemas
+  if (jsonFields.length > 0 && !fieldSchemasConfig) {
+    throw new Error(
+      `Json field "${jsonFields[0].model}.${jsonFields[0].field}": no schema configured (set fieldSchemas in the generator block)`
+    )
+  }
+
+  const fieldSchemas = new Map<string, Map<string, string>>()
+  if (fieldSchemasConfig) {
+    const baseDir = manifest.schemaPath
+      ? path.dirname(manifest.schemaPath)
+      : process.cwd()
+    const schemasDir = path.isAbsolute(fieldSchemasConfig)
+      ? fieldSchemasConfig
+      : path.resolve(baseDir, fieldSchemasConfig)
+    // An optional fieldSchemas setting may point to a folder that does not
+    // exist yet when the Prisma schema has no Json fields.
+    if (jsonFields.length > 0 || fs.existsSync(schemasDir)) {
+      for (const [modelName, modelSchemas] of loadFieldSchemas(schemasDir, jsonFields)) {
+        fieldSchemas.set(modelName, modelSchemas)
+      }
+    }
+  }
+
   fs.mkdirSync(outputDir, { recursive: true })
   cleanOldGeneratedFiles(outputDir)
 
   for (const model of models) {
-    const code = generateModel(model, enums)
+    const modelSchemas: Record<string, string> = {}
+    const loaded = fieldSchemas.get(model.name)
+    if (loaded) {
+      for (const [fieldName, fragment] of loaded) modelSchemas[fieldName] = fragment
+    }
+    const code = generateModel(model, enums, modelSchemas)
     fs.writeFileSync(path.join(outputDir, `${model.name}.ts`), code)
   }
 
