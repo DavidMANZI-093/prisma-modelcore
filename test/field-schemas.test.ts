@@ -181,7 +181,7 @@ test("generateModel requires a schema for every Json field", () => {
         { name: "User", fields: [field("meta", "Json")] },
         [],
       ),
-    /Json field "User\.meta" requires a field schema/,
+    /Json field "User\.meta" requires an @mc annotation/,
   );
 });
 

@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
 import { generateModel, generateEnum, generateRegistry, type PrismaModel, type PrismaEnum } from './parser'
-import { loadFieldSchemas, type JsonFieldLocation } from './field-schemas'
+import { compileAnnotationsFromFile, type JsonFieldRef } from './annotation'
 import { generateScalarsModule } from './scalars'
 
 // ---------------------------------------------------------------------------
@@ -172,7 +172,7 @@ function generateFiles(manifest: GeneratorManifest, outputDir: string): void {
     fields: m.fields.map(f => dmmfFieldToPrismaField(f, enumNames)),
   }))
 
-  const jsonFields: JsonFieldLocation[] = []
+  const jsonFields: JsonFieldRef[] = []
   for (const model of dmmfModels) {
     for (const field of model.fields) {
       if (field.kind === 'scalar' && field.type === 'Json') {
@@ -181,40 +181,30 @@ function generateFiles(manifest: GeneratorManifest, outputDir: string): void {
     }
   }
 
-  const fieldSchemasConfig = manifest.generator.config?.fieldSchemas
-  if (jsonFields.length > 0 && !fieldSchemasConfig) {
+  // @mc annotations are preflight-compiled from the schema file before the
+  // output directory is touched, so a bad annotation leaves previous
+  // generated output untouched. DMMF documentation is not used: Prisma
+  // strips its leading whitespace, destroying annotation indentation.
+  let annotations = new Map<string, Map<string, string>>()
+  if (jsonFields.length > 0 && !manifest.schemaPath) {
     throw new Error(
-      `Json field "${jsonFields[0].model}.${jsonFields[0].field}": no schema configured (set fieldSchemas in the generator block)`
+      `Json field "${jsonFields[0].model}.${jsonFields[0].field}": no @mc annotation (generator manifest has no schemaPath)`
     )
   }
-
-  const fieldSchemas = new Map<string, Map<string, string>>()
-  if (fieldSchemasConfig) {
-    const baseDir = manifest.schemaPath
-      ? path.dirname(manifest.schemaPath)
-      : process.cwd()
-    const schemasDir = path.isAbsolute(fieldSchemasConfig)
-      ? fieldSchemasConfig
-      : path.resolve(baseDir, fieldSchemasConfig)
-    // An optional fieldSchemas setting may point to a folder that does not
-    // exist yet when the Prisma schema has no Json fields.
-    if (jsonFields.length > 0 || fs.existsSync(schemasDir)) {
-      for (const [modelName, modelSchemas] of loadFieldSchemas(schemasDir, jsonFields)) {
-        fieldSchemas.set(modelName, modelSchemas)
-      }
-    }
+  if (manifest.schemaPath && (jsonFields.length > 0 || fs.existsSync(manifest.schemaPath))) {
+    annotations = compileAnnotationsFromFile(manifest.schemaPath, jsonFields)
   }
 
   fs.mkdirSync(outputDir, { recursive: true })
   cleanOldGeneratedFiles(outputDir)
 
   for (const model of models) {
-    const modelSchemas: Record<string, string> = {}
-    const loaded = fieldSchemas.get(model.name)
+    const modelAnnotations: Record<string, string> = {}
+    const loaded = annotations.get(model.name)
     if (loaded) {
-      for (const [fieldName, fragment] of loaded) modelSchemas[fieldName] = fragment
+      for (const [fieldName, fragment] of loaded) modelAnnotations[fieldName] = fragment
     }
-    const code = generateModel(model, enums, modelSchemas)
+    const code = generateModel(model, enums, modelAnnotations)
     fs.writeFileSync(path.join(outputDir, `${model.name}.ts`), code)
   }
 

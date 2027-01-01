@@ -982,5 +982,15 @@ export function compileAnnotationsFromFile(
   schemaPath: string,
   jsonFields: JsonFieldRef[],
 ): Map<string, Map<string, string>> {
-  return compileAnnotations(fs.readFileSync(schemaPath, 'utf-8'), jsonFields);
+  let source: string;
+  try {
+    source = fs.readFileSync(schemaPath, 'utf-8');
+  } catch (e) {
+    throw new Error(
+      `Failed to read Prisma schema at ${schemaPath} for @mc annotations: ${
+        e instanceof Error ? e.message : String(e)
+      }`,
+    );
+  }
+  return compileAnnotations(source, jsonFields);
 }

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { SCALARS_MODULE, generateScalarsModule, getScalarSpec } from './scalars';
+import { compileAnnotations } from './annotation';
 
 export { generateScalarsModule } from './scalars';
 
@@ -59,11 +60,23 @@ export function generate() {
   const schema = fs.readFileSync(PRISMA_SCHEMA_PATH, 'utf-8');
   const { models, enums } = parseSchema(schema);
 
+  const jsonFields = models.flatMap((model) =>
+    model.fields
+      .filter((field) => field.type === 'Json' && !field.isRelation)
+      .map((field) => ({ model: model.name, field: field.name })),
+  );
+  const annotations = compileAnnotations(schema, jsonFields);
+
   fs.mkdirSync(OUTPUT_DIR, { recursive: true });
   cleanOldGeneratedFiles(OUTPUT_DIR);
 
   for (const model of models) {
-    const code = generateModel(model, enums);
+    const modelAnnotations: Record<string, string> = {};
+    const loaded = annotations.get(model.name);
+    if (loaded) {
+      for (const [fieldName, fragment] of loaded) modelAnnotations[fieldName] = fragment;
+    }
+    const code = generateModel(model, enums, modelAnnotations);
     const filePath = path.join(OUTPUT_DIR, `${model.name}.ts`);
     fs.writeFileSync(filePath, code);
   }
@@ -253,12 +266,12 @@ const typeMap: Record<string, string> = {
 // Code Generation
 // ---------------------------------------------------------------------------
 
-export function generateModel(model: PrismaModel, enums: PrismaEnum[], jsonSchemas: Record<string, string> = {}): string {
+export function generateModel(model: PrismaModel, enums: PrismaEnum[], jsonAnnotations: Record<string, string> = {}): string {
   const enumNames = new Set(enums.map((e) => e.name));
 
   const fieldEntries: FieldEntry[] = [];
   for (const field of model.fields) {
-    const result = generateFieldEntry(field, enumNames, model.name, jsonSchemas);
+    const result = generateFieldEntry(field, enumNames, model.name, jsonAnnotations);
     if (result) fieldEntries.push(result);
   }
   const modelcoreExtras = new Set(fieldEntries.flatMap((fe) => fe.modelcoreImports));
@@ -323,7 +336,7 @@ interface FieldEntry {
   scalarImports: string[];
 }
 
-function generateFieldEntry(field: PrismaField, enumNames: Set<string>, modelName: string, jsonSchemas: Record<string, string>): FieldEntry | null {
+function generateFieldEntry(field: PrismaField, enumNames: Set<string>, modelName: string, jsonAnnotations: Record<string, string>): FieldEntry | null {
   const config: string[] = [];
   const usedTypes: string[] = [];
   const isEnumType = enumNames.has(field.type);
@@ -334,8 +347,8 @@ function generateFieldEntry(field: PrismaField, enumNames: Set<string>, modelNam
 
   let jsonSchema: string | undefined;
   if (isJsonScalar) {
-    jsonSchema = jsonSchemas[field.name];
-    if (jsonSchema === undefined) throw new Error(`Json field "${modelName}.${field.name}" requires a field schema`);
+    jsonSchema = jsonAnnotations[field.name];
+    if (jsonSchema === undefined) throw new Error(`Json field "${modelName}.${field.name}" requires an @mc annotation`);
   }
 
   // Type
