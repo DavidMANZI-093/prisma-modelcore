@@ -41,18 +41,13 @@ Creates:
 
 ```prisma
 generator modelcore {
-  provider     = "prisma-modelcore"
-  fieldSchemas = "./field-schemas"
+  provider = "prisma-modelcore"
 }
 ```
 
 Then run `prisma generate`. The generator reads the DMMF directly and writes ModelCore classes alongside your Prisma client:
 
 ```
-prisma/
-└── field-schemas/    # one schema per Json field (see below)
-    └── User.meta.json
-
 src/models/generated/
 ├── index.ts          # exports all models + `registry` object
 ├── User.ts
@@ -61,7 +56,7 @@ src/models/generated/
 └── etc...
 ```
 
-`fieldSchemas` is resolved relative to the `schema.prisma` directory. It is only required when the Prisma schema has a `Json` field.
+Every `Json` field needs an `@mc` annotation directly above it in `schema.prisma` (see [Json field annotations](#json-field-annotations-mc)). No generator configuration is required for them.
 
 ### 2. Wire up
 
@@ -224,36 +219,26 @@ Key details:
 | `DateTime` | `Date` |
 | `BigInt` | `PrismaBigInt` (`bigint`, or a safe-integer number) |
 | `Decimal` | `PrismaDecimal` (finite number, numeric string or `Prisma.Decimal`) |
-| `Json` | generated from `prisma/field-schemas/Model.field.json` |
+| `Json` | generated from the field's `@mc` annotation |
 | `Bytes` | `PrismaBytes` (`Uint8Array`, including `Buffer`) |
 
 Prisma returns `bigint`, `Decimal` objects and `Uint8Array` for these columns, which no built-in ModelCore type describes. `PrismaBigInt`, `PrismaDecimal` and `PrismaBytes` are small custom types shipped with this package (`prisma-modelcore/scalars`) and re-exported through the generated `PrismaScalars.ts` module, used as `{ type: PrismaBigInt, coerce: true, afterChecks: unwrapPrismaScalar }`. Each checks one value in constant time and stores the original value, not a wrapper.
 
-`Json` has no fixed runtime type, so it is not described by a wrapper scalar. Each `Json` field requires an explicit JSON Schema file under `fieldSchemas`; the generator validates every file and translates it to ModelCore `FieldConfig` during `prisma generate`.
+`Json` has no fixed runtime type, so it is not described by a wrapper scalar. Each `Json` field requires an `@mc` annotation directly above it in the Prisma schema; the generator validates every annotation and translates it to ModelCore `FieldConfig` during `prisma generate`.
 
-### Json field schemas (`prisma/field-schemas/Model.field.json`)
+### Json field annotations (`@mc`)
 
-One file per `Json` (or `Json[]`) field, named `Model.field.json`. For `Json[]`, the file describes each array item.
+One annotation per `Json` (or `Json[]`) field, written as doc comments directly above the field. For `Json[]`, the annotation describes each array item. The full grammar and semantics are specified in [docs/annotation-language.md](docs/annotation-language.md).
 
-```json
-{
-  "$schema": "../../node_modules/prisma-modelcore/schema/field-schemas.schema.json",
-  "type": "object",
-  "required": ["preferences"],
-  "properties": {
-    "preferences": {
-      "type": "object",
-      "required": ["theme", "maxRetries"],
-      "properties": {
-        "theme": { "type": "string", "enum": ["light", "dark"] },
-        "maxRetries": { "type": "number", "minimum": 0, "maximum": 10 }
-      }
-    },
-    "tags": {
-      "type": "array",
-      "items": { "type": "string", "minLength": 2 }
-    }
-  }
+```prisma
+model User {
+  /// @mc
+  /// keys:
+  ///   preferences:
+  ///     theme: string("light", "dark")
+  ///     maxRetries: number(0..10)
+  ///   tags?: string(2..)[]
+  meta Json?
 }
 ```
 
@@ -276,27 +261,26 @@ meta: {
 },
 ```
 
-Supported JSON Schema subset:
+Supported constructs:
 
-| Keyword | ModelCore config | Notes |
+| Annotation | ModelCore config | Notes |
 |---|---|---|
-| `type` | `String` / `Number` / `Boolean` / `Array` / `Object` | Required at every schema node; single type only |
-| `properties` + `required` | `type: Object, keys: {...}` | `properties` is required for objects; keys not in `required` become `optional: true` |
-| `items` | `type: Array, values: {...}` | `items` is required for arrays; tuple arrays are not supported |
-| `enum` | `enum: [...]` | `string`, `number` and `boolean` only |
-| `minimum` / `maximum` | `min` / `max` | Numbers only |
-| `minLength` / `maxLength` | `min` / `max` | Strings only |
-| `minItems` / `maxItems` | `min` / `max` | Arrays only |
-| `$schema`, `title`, `description` | ignored metadata | `$schema` enables editor completion via the shipped meta-schema |
+| `keys:` + indented `name:` entries | `type: Object, keys: {...}` | Root objects only; nested objects are inferred from indentation. `name?:` entries become `optional: true`; other keys are required |
+| `values: <type>` | `type: Array, values: {...}` | Array roots |
+| `string` / `number` / `boolean` | `type: String` / `Number` / `Boolean` | `number` accepts fractions; there is no integer-only type |
+| `type(x..y)`, `type(x..)`, `type(..y)` | `min` / `max` | Inclusive ranges; for `string` the bounds are lengths |
+| `string("a", "b")`, `number(1, 2)` | `enum: [...]` | Literals must match the base type |
+| `T[]` | `type: Array, values: {...}` | Postfix; nests (`string[][]`) |
+| `@mc.define Name` / `name` | the defined shape, inlined | Uppercase names are schema-global, lowercase names are local to the annotation; definition bodies cannot contain named types |
 
-Unsupported keywords (`oneOf`, `anyOf`, `$ref`, `additionalProperties`, `pattern`, `integer`) and JSON `null` fail generation with a field-and-path error. ModelCore treats `null` and `undefined` as missing/none rather than as JSON values; JSON `null` support therefore follows ModelCore's future nullable semantics rather than inventing a wrapper here.
+Invalid annotations fail generation with a field-and-path error. ModelCore treats `null` and `undefined` as missing rather than as JSON values, so a required entry that is `null` fails validation and there is no spelling for a distinct JSON `null` value.
 
-ModelCore object configs are closed shapes: only declared `properties` are constructed, so undeclared keys are dropped during validation/hydration. Missing, stale or invalid schema files fail `prisma generate` before generated files are cleaned or overwritten, for example:
+ModelCore object configs are closed shapes: only declared keys are constructed, so undeclared keys are dropped during validation/hydration. Missing or invalid annotations fail `prisma generate` before generated files are cleaned or overwritten, for example:
 
 ```text
-Json field "User.meta": no schema configured (expected User.meta.json in ...)
-Json field "User.meta": unknown keyword "oneOf" at preferences
-Field schema "Old.value.json" does not match a Json field in the Prisma schema
+Json field "User.meta": no @mc annotation
+Json field "User.meta": range minimum 10 cannot exceed maximum 0 at preferences.maxRetries (annotation line 4)
+Json field "User.name": @mc annotation on non-Json field "User.name" (String)
 ```
 
 **Schema rules:**
