@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
 import { generateModel, generateEnum, generateRegistry, type PrismaModel, type PrismaEnum } from './parser'
+import { compileAnnotationsFromFile, type JsonFieldRef } from './annotation'
+import { generateScalarsModule } from './scalars'
 
 // ---------------------------------------------------------------------------
 // DMMF types (subset of the full Prisma DMMF)
@@ -33,6 +35,7 @@ interface DMMFEnum {
 }
 
 interface GeneratorManifest {
+  schemaPath?: string
   generator: {
     name: string
     output: { value: string; fromEnvVar: string | null }
@@ -68,7 +71,12 @@ function main(): void {
   }
 
   const outputDir = manifest.generator.output.value
-  generateFiles(manifest, outputDir)
+  try {
+    generateFiles(manifest, outputDir)
+  } catch (e) {
+    process.stderr.write(`${errorMessage(e)}\n`)
+    process.exit(1)
+  }
 
   // Signal success to Prisma
   process.stdout.write(JSON.stringify({ version: '1.0.0', generator: { output: { value: outputDir } } }) + '\n')
@@ -82,8 +90,9 @@ function runRpc(): void {
 
   rl.on('line', (line) => {
     if (!line.trim()) return
+    let request: any
     try {
-      const request = JSON.parse(line)
+      request = JSON.parse(line)
       if (request.method === 'getManifest') {
         const response = {
           jsonrpc: '2.0',
@@ -111,9 +120,22 @@ function runRpc(): void {
         process.exit(0)
       }
     } catch (e) {
-      process.stderr.write(`Failed to parse/process JSON-RPC: ${e}\n`)
+      const response = {
+        jsonrpc: '2.0',
+        id: request?.id ?? null,
+        error: {
+          code: -32000,
+          message: errorMessage(e),
+        },
+      }
+      process.stderr.write(JSON.stringify(response) + '\n')
+      process.exit(1)
     }
   })
+}
+
+function errorMessage(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
 }
 
 function cleanOldGeneratedFiles(outputDir: string): void {
@@ -150,11 +172,40 @@ function generateFiles(manifest: GeneratorManifest, outputDir: string): void {
     fields: m.fields.map(f => dmmfFieldToPrismaField(f, enumNames)),
   }))
 
+  const jsonFields: JsonFieldRef[] = []
+  for (const model of dmmfModels) {
+    for (const field of model.fields) {
+      if (field.kind === 'scalar' && field.type === 'Json') {
+        jsonFields.push({ model: model.name, field: field.name })
+      }
+    }
+  }
+
+  // @mc annotations are preflight-compiled from the schema file before the
+  // output directory is touched, so a bad annotation leaves previous
+  // generated output untouched. DMMF documentation is not used: Prisma
+  // strips its leading whitespace, destroying annotation indentation.
+  let annotations = new Map<string, Map<string, string>>()
+  if (!manifest.schemaPath) {
+    if (jsonFields.length > 0) {
+      throw new Error(
+        `Json field "${jsonFields[0].model}.${jsonFields[0].field}": no @mc annotation (generator manifest has no schemaPath)`
+      )
+    }
+  } else {
+    annotations = compileAnnotationsFromFile(manifest.schemaPath, jsonFields)
+  }
+
   fs.mkdirSync(outputDir, { recursive: true })
   cleanOldGeneratedFiles(outputDir)
 
   for (const model of models) {
-    const code = generateModel(model, enums)
+    const modelAnnotations: Record<string, string> = {}
+    const loaded = annotations.get(model.name)
+    if (loaded) {
+      for (const [fieldName, fragment] of loaded) modelAnnotations[fieldName] = fragment
+    }
+    const code = generateModel(model, enums, modelAnnotations)
     fs.writeFileSync(path.join(outputDir, `${model.name}.ts`), code)
   }
 
@@ -162,6 +213,8 @@ function generateFiles(manifest: GeneratorManifest, outputDir: string): void {
     const code = generateEnum(enm)
     fs.writeFileSync(path.join(outputDir, `${enm.name}.ts`), code)
   }
+
+  fs.writeFileSync(path.join(outputDir, 'PrismaScalars.ts'), generateScalarsModule())
 
   const indexCode = generateRegistry(models, enums)
   fs.writeFileSync(path.join(outputDir, 'index.ts'), indexCode)
@@ -206,30 +259,33 @@ function dmmfFieldToPrismaField(field: DMMFField, enumNames: Set<string>): Prism
   }
 }
 
-function dmmfDefaultToString(def: { name: string; args: any[] }): string {
+/**
+ * Render a DMMF default as Prisma schema syntax for parseDefaultValue.
+ * Literal strings are JSON-quoted so embedded quotes survive (Json defaults);
+ * dbgenerated() is kept as a function so it is left to the database.
+ */
+function dmmfDefaultToString(def: unknown): string {
   if (typeof def !== 'object' || def === null) {
-    if (typeof def === 'string') return `"${def}"`;
-    return String(def);
+    if (typeof def === 'string') return JSON.stringify(def)
+    return String(def)
   }
 
-  switch (def.name) {
+  const fn = def as { name?: string; args?: unknown[] }
+  switch (fn.name) {
     case 'autoincrement':
-      return 'autoincrement()'
     case 'now':
-      return 'now()'
     case 'uuid':
-      return 'uuid()'
     case 'cuid':
-      return 'cuid()'
     case 'nanoid':
-      return 'nanoid()'
+    case 'dbgenerated':
+      return `${fn.name}()`
     default: {
-      if (def.args && def.args.length === 1) {
-        const arg = def.args[0]
-        if (typeof arg === 'string') return `"${arg}"`
+      if (fn.args && fn.args.length === 1) {
+        const arg = fn.args[0]
+        if (typeof arg === 'string') return JSON.stringify(arg)
         return String(arg)
       }
-      return def.name || String(def);
+      return fn.name ? `${fn.name}()` : String(def)
     }
   }
 }

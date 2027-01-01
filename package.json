@@ -12,6 +12,17 @@
   ],
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./scalars": {
+      "types": "./dist/scalars.d.ts",
+      "default": "./dist/scalars.js"
+    },
+    "./dist/*": "./dist/*"
+  },
   "scripts": {
     "build": "tsc",
     "test": "tsx --test test/**/*.test.ts"

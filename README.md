@@ -56,6 +56,8 @@ src/models/generated/
 └── etc...
 ```
 
+Every `Json` field needs an `@mc` annotation directly above it in `schema.prisma` (see [Json field annotations](#json-field-annotations-mc)). No generator configuration is required for them.
+
 ### 2. Wire up
 
 ```ts
@@ -215,10 +217,71 @@ Key details:
 | `Float` | `Number` |
 | `Boolean` | `Boolean` |
 | `DateTime` | `Date` |
-| `Json` | `Object` |
-| `Bytes` | `String` |
-| `BigInt` | `Number` |
-| `Decimal` | `Number` |
+| `BigInt` | `PrismaBigInt` (`bigint`, or a safe-integer number) |
+| `Decimal` | `PrismaDecimal` (finite number, numeric string or `Prisma.Decimal`) |
+| `Json` | generated from the field's `@mc` annotation |
+| `Bytes` | `PrismaBytes` (`Uint8Array`, including `Buffer`) |
+
+Prisma returns `bigint`, `Decimal` objects and `Uint8Array` for these columns, which no built-in ModelCore type describes. `PrismaBigInt`, `PrismaDecimal` and `PrismaBytes` are small custom types shipped with this package (`prisma-modelcore/scalars`) and re-exported through the generated `PrismaScalars.ts` module, used as `{ type: PrismaBigInt, coerce: true, afterChecks: unwrapPrismaScalar }`. Each checks one value in constant time and stores the original value, not a wrapper.
+
+`Json` has no fixed runtime type, so it is not described by a wrapper scalar. Each `Json` field requires an `@mc` annotation directly above it in the Prisma schema; the generator validates every annotation and translates it to ModelCore `FieldConfig` during `prisma generate`.
+
+### Json field annotations (`@mc`)
+
+One annotation per `Json` (or `Json[]`) field, written as doc comments directly above the field. For `Json[]`, the annotation describes each array item. The full grammar and semantics are specified in [docs/annotation-language.md](docs/annotation-language.md).
+
+```prisma
+model User {
+  /// @mc
+  /// keys:
+  ///   preferences:
+  ///     theme: string("light", "dark")
+  ///     maxRetries: number(0..10)
+  ///   tags?: string(2..)[]
+  meta Json?
+}
+```
+
+The generator turns that into ModelCore configuration on the generated model:
+
+```ts
+meta: {
+  type: Object,
+  keys: {
+    "preferences": {
+      type: Object,
+      keys: {
+        "theme": { type: String, enum: ["light", "dark"] },
+        "maxRetries": { type: Number, min: 0, max: 10 },
+      },
+    },
+    "tags": { type: Array, values: { type: String, min: 2 }, optional: true },
+  },
+  optional: true,
+},
+```
+
+Supported constructs:
+
+| Annotation | ModelCore config | Notes |
+|---|---|---|
+| `keys:` + indented `name:` entries | `type: Object, keys: {...}` | Root objects only; nested objects are inferred from indentation. `name?:` entries become `optional: true`; other keys are required |
+| `values: <type>` | `type: Array, values: {...}` | Array roots |
+| `string` / `number` / `boolean` | `type: String` / `Number` / `Boolean` | `number` accepts fractions; there is no integer-only type |
+| `type(x..y)`, `type(x..)`, `type(..y)` | `min` / `max` | Inclusive ranges; for `string` the bounds are lengths |
+| `string("a", "b")`, `number(1, 2)` | `enum: [...]` | Literals must match the base type |
+| `T[]` | `type: Array, values: {...}` | Postfix; nests (`string[][]`) |
+| `@mc.define Name` / `name` | the defined shape, inlined | Uppercase names are schema-global, lowercase names are local to the annotation; definition bodies cannot contain named types |
+
+Invalid annotations fail generation with a field-and-path error. ModelCore treats `null` and `undefined` as missing rather than as JSON values, so a required entry that is `null` fails validation and there is no spelling for a distinct JSON `null` value.
+
+ModelCore object configs are closed shapes: only declared keys are constructed, so undeclared keys are dropped during validation/hydration. Missing or invalid annotations fail `prisma generate` before generated files are cleaned or overwritten, for example:
+
+```text
+Json field "User.meta": no @mc annotation
+Json field "User.meta": range minimum 10 cannot exceed maximum 0 at preferences.maxRetries (annotation line 4)
+Json field "User.name": @mc annotation on non-Json field "User.name" (String)
+```
 
 **Schema rules:**
 
@@ -232,6 +295,10 @@ Key details:
 | Relation field (model type) | `optional: true, coerce: true` |
 | `@default("value")` | `default: "value"` |
 | `@default(now())` | `default: () => new Date()` |
+| `@default(1)` on `BigInt` | `default: BigInt("1")` |
+| `@default("0.00")` on `Decimal` | `default: "0.00"` (exact digits) |
+| `@default("{}")` / `@default("[]")` on `Json` | `default: () => ({})` / `() => ([])` (fresh value per instance) |
+| `@default(dbgenerated(...))` | none; the database applies it |
 
 ### Registry (`src/models/generated/index.ts`)
 
