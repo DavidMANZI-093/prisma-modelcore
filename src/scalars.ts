@@ -8,7 +8,7 @@ import { TypeValidationError } from '@bufferpunk/modelcore';
 // Uint8Array for Bytes, so each maps to a custom type below. (BigInt cannot
 // use Union(Number, BigInt): Union's signature needs constructors, and
 // BigInt is not one.) Json has no fixed runtime type and is not mapped here;
-// it is described per-field (see field-schemas.ts / the annotation spec).
+// it is described per-field by its @mc annotation (see annotation.ts).
 
 export const SCALARS_MODULE = 'PrismaScalars';
 
