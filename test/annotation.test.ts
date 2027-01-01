@@ -296,6 +296,19 @@ boolean`),
     "User.meta",
     /multiple root forms/,
   );
+
+  expectFieldError(
+    () =>
+      compileOne(
+        meta(`@mc
+keys:
+  best: score
+@mc.define score
+number(0..10)`),
+      ),
+    "User.meta",
+    /@mc\.define must appear before the root form/,
+  );
 });
 
 test("layout errors: commas, tabs, misaligned dedents, typeless entries", () => {
@@ -342,6 +355,12 @@ keys:
     "User.meta",
     /entry "preferences" has no type/,
   );
+
+  expectFieldError(
+    () => compileOne(meta("@mc\nkeys:\ntheme: string")),
+    "User.meta",
+    /expected indented entries under "keys:"/,
+  );
 });
 
 test("key and type errors: duplicates, unknown types, inline objects", () => {
@@ -360,13 +379,13 @@ keys:
   expectFieldError(
     () => compileOne(meta("@mc\nint")),
     "User.meta",
-    /unknown type "int"/,
+    /undefined named type "int" \(lowercase names are local to this annotation\)/,
   );
 
   expectFieldError(
     () => compileOne(meta("@mc\nobject { theme: string }")),
     "User.meta",
-    /unknown type "object"/,
+    /unexpected token "\{"/,
   );
 
   expectFieldError(
@@ -393,6 +412,10 @@ test("constraint errors: bounds, mixing, applicability, literals, numbers", () =
     ["number()", /empty constraint/],
     ["number(NaN)", /invalid enum literal "NaN"/],
     ["number(Infinity)", /invalid enum literal "Infinity"/],
+    ["number(1.)", /invalid enum literal "1\."/],
+    ['string("a" | "b")', /invalid enum literal/],
+    ["string(1.5..2)", /string length bounds must be non-negative integers/],
+    ["string[] (1..2)", /unexpected token "\(/],
   ] as Array<[string, RegExp]>) {
     expectFieldError(
       () => compileOne(meta(`@mc\n${annotation}`)),
@@ -519,6 +542,95 @@ keys:
     "User.meta",
     /constraints do not apply to named type "Address"/,
   );
+});
+
+test("multiple directives and multiple annotations on one field are rejected", () => {
+  expectFieldError(
+    () => compileOne(meta("@mc\nstring\n@mc\nnumber")),
+    "User.meta",
+    /multiple @mc directives in one annotation \(annotation line 3\)/,
+  );
+
+  expectFieldError(
+    () =>
+      compileAnnotations(
+        `model User {
+  /// @mc
+  /// string
+  meta Json?
+  /// @mc
+  /// number
+  meta Json?
+}
+`,
+        [{ model: "User", field: "meta" }],
+      ),
+    "User.meta",
+    /multiple @mc annotations on one field/,
+  );
+});
+
+test("unused definitions are allowed and name scope is case-sensitive", () => {
+  const unused = compileOne(
+    meta(`@mc
+@mc.define unused
+number(0..1)
+string`),
+  );
+  assert.equal(unused, "type: String");
+
+  const fragment = compileOne(
+    meta(`@mc
+@mc.define Root
+keys:
+  upper: string
+@mc.define root
+keys:
+  lower: string
+keys:
+  a: Root
+  b: root`),
+  );
+  assert.equal(
+    fragment,
+    'type: Object, keys: { "a": { type: Object, keys: { "upper": { type: String } } }, "b": { type: Object, keys: { "lower": { type: String } } } }',
+  );
+});
+
+test("scalar-like words are ordinary named types unless they are scalar keywords", () => {
+  const fragment = compileOne(
+    meta(`@mc
+@mc.define int
+number(0..10)
+keys:
+  count: int`),
+  );
+  assert.equal(
+    fragment,
+    'type: Object, keys: { "count": { type: Number, min: 0, max: 10 } }',
+  );
+});
+
+test("braces inside string defaults do not end the model scan", () => {
+  const source = `model User {
+  id String @id @default("{")
+  /// @mc
+  /// string
+  meta Json?
+}
+model Post {
+  id String @id
+  /// @mc
+  /// number
+  score Json?
+}
+`;
+  const result = compileAnnotations(source, [
+    { model: "User", field: "meta" },
+    { model: "Post", field: "score" },
+  ]);
+  assert.equal(result.get("User")!.get("meta"), "type: String");
+  assert.equal(result.get("Post")!.get("score"), "type: Number");
 });
 
 test("a Json[] field compiles its annotation as the item shape", () => {

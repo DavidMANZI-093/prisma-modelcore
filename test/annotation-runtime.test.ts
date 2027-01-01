@@ -10,7 +10,7 @@ import { generateModel, type PrismaField } from "../src/parser";
  * Runtime conformance for @mc annotations: the generated model is loaded
  * against the real @bufferpunk/modelcore and exercised with values.
  * These tests pin runtime semantics (inclusive bounds, UTF-16 string
- * lengths, null-as-missing, dropped undeclared keys;
+ * lengths, null handling, dropped undeclared keys;
  * see docs/annotation-language.md, section 8).
  */
 

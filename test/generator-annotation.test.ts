@@ -261,6 +261,31 @@ test("an annotation on a non-Json field fails generation", () => {
   }
 });
 
+test("preflight still rejects annotations on non-Json fields when no Json fields exist", () => {
+  const project = createProject(`model User {
+  id String @id
+  /// @mc
+  /// string
+  name String?
+}
+`);
+  try {
+    const fields = project.manifest.dmmf.datamodel.models[0].fields;
+    const nameField = fields.find((f) => f.name === "meta")!;
+    Object.assign(nameField, { name: "name", type: "String" });
+
+    const result = runGenerator([`--generator-json=${project.manifestPath}`]);
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stderr,
+      /Json field "User\.name": @mc annotation on non-Json field "User\.name" \(String\)/,
+    );
+    assert.equal(fs.existsSync(project.outputDir), false);
+  } finally {
+    fs.rmSync(project.root, { recursive: true, force: true });
+  }
+});
+
 test("JSON-RPC generation errors are returned as JSON-RPC error responses", () => {
   const project = createProject(`model User {
   id String @id

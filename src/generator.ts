@@ -186,12 +186,13 @@ function generateFiles(manifest: GeneratorManifest, outputDir: string): void {
   // generated output untouched. DMMF documentation is not used: Prisma
   // strips its leading whitespace, destroying annotation indentation.
   let annotations = new Map<string, Map<string, string>>()
-  if (jsonFields.length > 0 && !manifest.schemaPath) {
-    throw new Error(
-      `Json field "${jsonFields[0].model}.${jsonFields[0].field}": no @mc annotation (generator manifest has no schemaPath)`
-    )
-  }
-  if (manifest.schemaPath && (jsonFields.length > 0 || fs.existsSync(manifest.schemaPath))) {
+  if (!manifest.schemaPath) {
+    if (jsonFields.length > 0) {
+      throw new Error(
+        `Json field "${jsonFields[0].model}.${jsonFields[0].field}": no @mc annotation (generator manifest has no schemaPath)`
+      )
+    }
+  } else {
     annotations = compileAnnotationsFromFile(manifest.schemaPath, jsonFields)
   }
 

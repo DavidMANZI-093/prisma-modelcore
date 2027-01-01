@@ -19,11 +19,13 @@ export interface ExtractedAnnotation extends JsonFieldRef {
 }
 
 const SCALARS = new Set(['string', 'number', 'boolean']);
-const RESERVED_TYPE_WORDS = new Set(['int', 'object', 'array', 'any', 'null']);
 const DIRECTIVES = new Set(['@mc', '@modelcore']);
 const JSON_NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/;
 const NAME_RE = /^[A-Za-z][A-Za-z0-9_]*$/;
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*/;
+const MODEL_HEADER_RE = /^model\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/;
+const FIELD_LINE_RE =
+  /^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*(?:\[\])?)\??(?:\s|$)/;
 
 // ---------------------------------------------------------------------------
 // Schema source scanning
@@ -32,6 +34,25 @@ const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*/;
 function isGlobalName(name: string): boolean {
   const c = name.charAt(0);
   return c >= 'A' && c <= 'Z';
+}
+
+/** Net `{` / `}` count on one line, ignoring quoted strings and `//` comments. */
+function braceDelta(line: string): number {
+  let delta = 0;
+  let inString = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line.charAt(i);
+    if (inString) {
+      if (ch === '\\') i++;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '/' && line.charAt(i + 1) === '/') break;
+    else if (ch === '{') delta++;
+    else if (ch === '}') delta--;
+  }
+  return delta;
 }
 
 interface PendingDoc {
@@ -63,7 +84,7 @@ export function extractAnnotations(schemaSource: string): ExtractedAnnotation[] 
     const dedented = raw.trimStart();
 
     if (modelName === null) {
-      const header = /^model\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/.exec(trimmed);
+      const header = MODEL_HEADER_RE.exec(trimmed);
       if (header) {
         modelName = header[1];
         braceDepth = 1;
@@ -86,9 +107,9 @@ export function extractAnnotations(schemaSource: string): ExtractedAnnotation[] 
     if (trimmed === '') continue; // blank line: doc no longer sits above a field
     if (trimmed.startsWith('//')) continue;
 
-    if (trimmed.includes('{')) braceDepth++;
-    if (trimmed.includes('}')) {
-      braceDepth--;
+    const braces = braceDelta(trimmed);
+    if (braces !== 0) {
+      braceDepth += braces;
       if (braceDepth <= 0) {
         modelName = null;
         pending = null;
@@ -97,11 +118,10 @@ export function extractAnnotations(schemaSource: string): ExtractedAnnotation[] 
     }
 
     if (trimmed.startsWith('@@')) continue;
+    if (doc === null) continue;
 
-    const fieldMatch = /^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*(?:\[\])?)\??(?:\s|$)/.exec(
-      trimmed,
-    );
-    if (!fieldMatch || doc === null) continue;
+    const fieldMatch = FIELD_LINE_RE.exec(trimmed);
+    if (!fieldMatch) continue;
 
     const directiveIndex = doc.texts.findIndex((t) => DIRECTIVES.has(t.trim()));
     if (directiveIndex === -1) continue;
@@ -344,10 +364,6 @@ class TypeParser {
       return { kind: 'scalar', scalar: word, constraint, line: this.line };
     }
 
-    if (RESERVED_TYPE_WORDS.has(word)) {
-      fail(this.fieldKey, `unknown type "${word}"`, { path: this.path, line: this.line });
-    }
-
     // Named type.
     if (this.closed) {
       fail(
@@ -406,7 +422,8 @@ class TypeParser {
     }
 
     const isRange = hasOutsideStrings(inner, '..');
-    const hasComma = splitOutsideStrings(inner, ',').length > 1;
+    const commaParts = splitOutsideStrings(inner, ',');
+    const hasComma = commaParts.length > 1;
 
     if (isRange && hasComma) {
       fail(this.fieldKey, 'a constraint cannot mix a range and an enum list', {
@@ -456,7 +473,7 @@ class TypeParser {
     }
 
     // Enum list.
-    const literals = splitOutsideStrings(inner, ',').map((p) => p.trim());
+    const literals = commaParts.map((p) => p.trim());
     const values: Array<string | number> = [];
     const seen = new Set<string>();
     for (const lit of literals) {
@@ -544,22 +561,33 @@ class AnnotationParser {
       fail(fieldKey, 'annotation must start with @mc', { line: directive?.line ?? 1 });
     }
 
+    const duplicate = annotationLines
+      .slice(1)
+      .find((l) => DIRECTIVES.has(l.text.trim()));
+    if (duplicate) {
+      fail(fieldKey, 'multiple @mc directives in one annotation', { line: duplicate.line });
+    }
+
     this.lines = [];
     for (const l of annotationLines.slice(1)) {
       const raw = l.text;
-      const leading = /^[ \t]*/.exec(raw)?.[0] ?? '';
+      if (raw.trim() === '') continue; // blank lines are ignored
+      let lead = 0;
+      while (lead < raw.length && (raw.charAt(lead) === ' ' || raw.charAt(lead) === '\t')) {
+        lead++;
+      }
+      const leading = raw.slice(0, lead);
       if (leading.includes('\t')) {
         fail(fieldKey, 'tabs are not allowed for indentation', { line: l.line });
       }
-      const content = raw.slice(leading.length).trimEnd();
-      if (content.trim() === '') continue; // blank lines are ignored
-      this.lines.push({ indent: leading.length, content, line: l.line });
+      const content = raw.slice(lead).trimEnd();
+      this.lines.push({ indent: lead, content, line: l.line });
     }
   }
 
   parse(): ParsedAnnotation {
     const defines: Definition[] = [];
-    const localNames = new Map<string, Definition>();
+    const localNames = new Set<string>();
     let root: RootForm | null = null;
 
     while (this.idx < this.lines.length) {
@@ -570,6 +598,11 @@ class AnnotationParser {
       const content = current.content;
 
       if (/^@mc\.define(?:\s|$)/.test(content)) {
+        if (root !== null) {
+          fail(this.fieldKey, '@mc.define must appear before the root form', {
+            line: current.line,
+          });
+        }
         const m = /^@mc\.define\s+(\S+)\s*$/.exec(content);
         if (!m) {
           fail(this.fieldKey, 'malformed @mc.define (expected "@mc.define <name>")', {
@@ -597,7 +630,7 @@ class AnnotationParser {
         const body = this.parseRootForm(true, current.line);
         const def: Definition = { name, global, body, line: current.line };
         defines.push(def);
-        if (!global) localNames.set(name, def);
+        if (!global) localNames.add(name);
         continue;
       }
 
@@ -655,6 +688,10 @@ class AnnotationParser {
         });
       }
       this.idx++;
+      const next = this.lines[this.idx];
+      if (!next || next.indent === 0) {
+        fail(this.fieldKey, 'expected indented entries under "keys:"', { line });
+      }
       const entries = this.parseEntryBlock(closed, []);
       return { kind: 'object', entries, line };
     }
@@ -787,7 +824,7 @@ interface CompileContext {
   locals: Map<string, Definition>;
   /** Schema-global definitions. */
   globals: Map<string, { definition: Definition; owner: string }>;
-  allNames: string[];
+  allNames: Set<string>;
 }
 
 function lookupNamed(
@@ -807,9 +844,13 @@ function lookupNamed(
   const scopeHint = isGlobalName(name)
     ? 'uppercase names are schema-global'
     : 'lowercase names are local to this annotation';
-  const near = ctx.allNames.find(
-    (n) => n.toLowerCase() === name.toLowerCase() && n !== name,
-  );
+  let near: string | undefined;
+  for (const candidate of ctx.allNames) {
+    if (candidate.toLowerCase() === name.toLowerCase() && candidate !== name) {
+      near = candidate;
+      break;
+    }
+  }
   const suggestion = near ? `; did you mean "${near}"? case determines scope` : '';
   fail(
     ctx.fieldKey,
@@ -891,6 +932,7 @@ export function compileAnnotations(
   const extracted = extractAnnotations(schemaSource);
   const jsonSet = new Set(jsonFields.map((f) => `${f.model}.${f.field}`));
 
+  const byKey = new Map<string, ExtractedAnnotation>();
   for (const ann of extracted) {
     const fieldKey = `${ann.model}.${ann.field}`;
     if (!jsonSet.has(fieldKey)) {
@@ -900,16 +942,11 @@ export function compileAnnotations(
         { line: 1 },
       );
     }
-    const firstDirectives = ann.lines.filter(
-      (l) => DIRECTIVES.has(l.text.trim()),
-    ).length;
-    if (firstDirectives > 1) {
-      fail(fieldKey, 'multiple @mc directives in one annotation', { line: 1 });
+    if (byKey.has(fieldKey)) {
+      fail(fieldKey, 'multiple @mc annotations on one field', { line: 1 });
     }
+    byKey.set(fieldKey, ann);
   }
-
-  const byKey = new Map<string, ExtractedAnnotation>();
-  for (const ann of extracted) byKey.set(`${ann.model}.${ann.field}`, ann);
 
   for (const f of jsonFields) {
     const fieldKey = `${f.model}.${f.field}`;
@@ -926,7 +963,7 @@ export function compileAnnotations(
   }
   const parsedFields: ParsedField[] = [];
   const globals = new Map<string, { definition: Definition; owner: string }>();
-  const allNames: string[] = [];
+  const allNames = new Set<string>();
 
   for (const f of jsonFields) {
     const fieldKey = `${f.model}.${f.field}`;
@@ -935,7 +972,7 @@ export function compileAnnotations(
     const locals = new Map<string, Definition>();
 
     for (const def of parsed.defines) {
-      if (!allNames.includes(def.name)) allNames.push(def.name);
+      allNames.add(def.name);
       if (def.global) {
         const existing = globals.get(def.name);
         if (existing) {

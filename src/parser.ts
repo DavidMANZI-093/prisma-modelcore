@@ -60,9 +60,10 @@ export function generate() {
   const schema = fs.readFileSync(PRISMA_SCHEMA_PATH, 'utf-8');
   const { models, enums } = parseSchema(schema);
 
+  const enumNames = new Set(enums.map((enm) => enm.name));
   const jsonFields = models.flatMap((model) =>
     model.fields
-      .filter((field) => field.type === 'Json' && !field.isRelation)
+      .filter((field) => field.type === 'Json' && !field.isRelation && !enumNames.has(field.type))
       .map((field) => ({ model: model.name, field: field.name })),
   );
   const annotations = compileAnnotations(schema, jsonFields);
